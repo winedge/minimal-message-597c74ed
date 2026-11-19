@@ -15,6 +15,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "sonner";
+import { useRole, useSession } from "@/hooks/use-role";
+import { chooseAgentOutboundDidId } from "@/lib/outbound-utils";
 import { Mic, MicOff, Pause, Play, PhoneOff, Phone, Search, Clock, PhoneCall, CheckCircle2, Grid3x3, Delete, TrendingUp, Wifi, WifiOff, StickyNote } from "lucide-react";
 import holdMusicAsset from "@/assets/hold-music.mp3.asset.json";
 
@@ -35,6 +37,8 @@ type FieldDef = {
 
 function DialerPage() {
   const qc = useQueryClient();
+  const session = useSession();
+  const { role } = useRole(session);
   const getCreds = useServerFn(getSipCredentials);
   const originate = useServerFn(originateCall);
   const hangup = useServerFn(hangupCall);
@@ -97,6 +101,36 @@ function DialerPage() {
       return data ?? [];
     },
   });
+  const agentAssignments = useQuery({
+    queryKey: ["my-outbound-did-assignments", session?.userId],
+    enabled: !!session?.userId && role !== "admin",
+    queryFn: async () => {
+      if (!session?.userId) return [];
+      const { data, error } = await supabase
+        .from("outbound_did_agents")
+        .select("did_id")
+        .eq("user_id", session.userId);
+      if (error) throw error;
+      return (data ?? []).map((row: { did_id: string }) => row.did_id);
+    },
+  });
+  const assignedOutboundDids = role === "admin"
+    ? outboundDids.data ?? []
+    : (outboundDids.data ?? []).filter((did: any) => (agentAssignments.data ?? []).includes(did.id));
+  const defaultOutboundDid = (outboundDids.data ?? []).find((did: any) => did.is_default);
+  const defaultAssignedDid = assignedOutboundDids.find((did: any) => did.is_default);
+
+  useEffect(() => {
+    if (role === "admin") return;
+    if (agentAssignments.isLoading || outboundDids.isLoading) return;
+    const assignedIds = assignedOutboundDids.map((did: any) => did.id as string);
+    const selected = chooseAgentOutboundDidId(
+      assignedIds,
+      outboundDidId,
+      defaultAssignedDid?.id ?? null,
+    );
+    setOutboundDidId((current) => current === selected ? current : selected ?? "");
+  }, [role, agentAssignments.isLoading, agentAssignments.data, outboundDids.isLoading, outboundDids.data, outboundDidId, defaultAssignedDid?.id]);
   const [state, setState] = useState<SoftphoneState>("idle");
   const [error, setError] = useState<string | null>(null);
   const [activeChannel, setActiveChannel] = useState<string | null>(null);
@@ -897,7 +931,7 @@ function DialerPage() {
                       {dialMessage}
                     </div>
                   )}
-                  {(outboundDids.data?.length ?? 0) > 0 && (
+                  {role === "admin" && (outboundDids.data?.length ?? 0) > 0 && (
                     <div className="mt-2 flex items-center justify-center gap-2 text-[10px] uppercase tracking-wider text-neutral-400">
                       <span>Caller ID</span>
                       <select
@@ -908,12 +942,39 @@ function DialerPage() {
                         <option value="">
                           {outboundDids.data?.find((d: any) => d.is_default)?.phone_number ?? "default"}
                         </option>
-                        {outboundDids.data?.map((d: any) => (
+                        {(outboundDids.data ?? []).map((d: any) => (
                           <option key={d.id} value={d.id}>
                             {d.phone_number}{d.label ? ` — ${d.label}` : ""}
                           </option>
                         ))}
                       </select>
+                    </div>
+                  )}
+                  {role !== "admin" && assignedOutboundDids.length === 1 && (
+                    <div className="mt-2 text-center text-[10px] uppercase tracking-wider text-neutral-400">
+                      Caller ID · <span className="font-mono text-neutral-100">{assignedOutboundDids[0].phone_number}</span>
+                    </div>
+                  )}
+                  {role !== "admin" && assignedOutboundDids.length > 1 && (
+                    <div className="mt-2 flex items-center justify-center gap-2 text-[10px] uppercase tracking-wider text-neutral-400">
+                      <span>Caller ID</span>
+                      <select
+                        className="rounded bg-neutral-800 px-2 py-1 text-xs text-neutral-100 focus:outline-none"
+                        value={outboundDidId}
+                        onChange={(e) => setOutboundDidId(e.target.value)}
+                        aria-label="Caller ID"
+                      >
+                        {assignedOutboundDids.map((did: any) => (
+                          <option key={did.id} value={did.id}>
+                            {did.phone_number}{did.label ? ` — ${did.label}` : ""}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                  {role !== "admin" && assignedOutboundDids.length === 0 && defaultOutboundDid && (
+                    <div className="mt-2 text-center text-[10px] uppercase tracking-wider text-neutral-400">
+                      Caller ID · <span className="font-mono text-neutral-100">{defaultOutboundDid.phone_number} (default)</span>
                     </div>
                   )}
                 </div>

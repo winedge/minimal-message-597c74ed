@@ -128,7 +128,17 @@ export const originateCall = createServerFn({ method: "POST" })
   .handler(async ({ data, context }) => {
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const dialedNumber = normalizeDialedNumber(data.customerPhone);
-    const callerNumber = await resolveOutboundCallerId(supabaseAdmin, data.outboundDidId);
+    const { data: isAdmin, error: roleError } = await context.supabase.rpc("has_role", {
+      _user_id: context.userId,
+      _role: "admin",
+    });
+    if (roleError) throw new Error(`Could not verify account role: ${roleError.message}`);
+    const callerNumber = await resolveOutboundCallerId(
+      supabaseAdmin,
+      context.userId,
+      data.outboundDidId,
+      Boolean(isAdmin),
+    );
 
     const recent = await findRecentActiveOutboundCall(
       context.supabase,

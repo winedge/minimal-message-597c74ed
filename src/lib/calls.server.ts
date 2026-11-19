@@ -1,3 +1,5 @@
+import { chooseRequestedOutboundDidId } from "@/lib/outbound-utils";
+
 export function identityForExt(ext: string | number) {
   return `ext_${ext}`;
 }
@@ -12,21 +14,32 @@ export function normalizeDialedNumber(raw: string) {
 
 export async function resolveOutboundCallerId(
   supabaseAdmin: any,
+  userId: string,
   outboundDidId?: string | null,
+  isAdmin = false,
 ) {
-  const didQuery = outboundDidId
-    ? await supabaseAdmin
-        .from("outbound_dids")
-        .select("phone_number")
-        .eq("id", outboundDidId)
-        .maybeSingle()
-    : await supabaseAdmin
-        .from("outbound_dids")
-        .select("phone_number")
-        .eq("is_default", true)
-        .maybeSingle();
+  let allowedDidIds: string[] = [];
+  if (!isAdmin) {
+    const { data, error } = await supabaseAdmin
+      .from("outbound_did_agents")
+      .select("did_id")
+      .eq("user_id", userId);
+    if (error) throw new Error(`Could not verify caller ID assignment: ${error.message}`);
+    allowedDidIds = (data ?? []).map((row: { did_id: string }) => row.did_id);
+  }
 
-  const callerNumber = didQuery.data?.phone_number;
+  const selectedDidId = chooseRequestedOutboundDidId(outboundDidId, allowedDidIds, isAdmin);
+  const didQuery = selectedDidId
+    ? await supabaseAdmin.from("outbound_dids").select("phone_number").eq("id", selectedDidId).maybeSingle()
+    : await supabaseAdmin.from("outbound_dids").select("phone_number").eq("is_default", true).maybeSingle();
+  if (didQuery.error) throw new Error(`Could not load outbound caller ID: ${didQuery.error.message}`);
+
+  const defaultQuery = didQuery.data?.phone_number
+    ? null
+    : await supabaseAdmin.from("outbound_dids").select("phone_number").eq("is_default", true).maybeSingle();
+  if (defaultQuery?.error) throw new Error(`Could not load default caller ID: ${defaultQuery.error.message}`);
+
+  const callerNumber = didQuery.data?.phone_number ?? defaultQuery?.data?.phone_number;
   if (!callerNumber) {
     throw new Error(
       "No outbound caller ID configured. Add a DID under Admin → Outbound DIDs and mark one as default.",

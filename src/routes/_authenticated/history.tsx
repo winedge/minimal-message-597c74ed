@@ -1,6 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
+import { useSession } from "@/hooks/use-role";
 
 export const Route = createFileRoute("/_authenticated/history")({
   head: () => ({ meta: [{ title: "Call history" }] }),
@@ -8,12 +9,16 @@ export const Route = createFileRoute("/_authenticated/history")({
 });
 
 function HistoryPage() {
+  const session = useSession();
   const q = useQuery({
-    queryKey: ["history"],
+    queryKey: ["history", session?.userId],
+    enabled: !!session?.userId,
     queryFn: async () => {
+      if (!session?.userId) return [];
       const { data, error } = await supabase
         .from("calls")
         .select("id, customer_phone, status, started_at, ended_at, duration, disposition, recording_url")
+        .eq("agent_id", session.userId)
         .order("started_at", { ascending: false })
         .limit(200);
       if (error) throw error;

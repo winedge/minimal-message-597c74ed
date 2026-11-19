@@ -5,11 +5,13 @@ import { useServerFn } from "@tanstack/react-start";
 import { supabase } from "@/integrations/supabase/client";
 import { useRole } from "@/hooks/use-role";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { listTelnyxNumbers } from "@/lib/telnyx.functions";
 import { listTwilioNumbers, syncTwilioWebhooks, syncTwilioTwimlApp, searchTwilioAvailableNumbers, buyTwilioNumber } from "@/lib/twilio.functions";
-import { upsertOutboundDid, deleteOutboundDid } from "@/lib/outbound.functions";
+import { upsertOutboundDid, deleteOutboundDid, setOutboundDidAgents } from "@/lib/outbound.functions";
+import { listAgents } from "@/lib/admin.functions";
 import { toast } from "sonner";
 
 export const Route = createFileRoute("/_authenticated/admin/outbound")({
@@ -18,12 +20,15 @@ export const Route = createFileRoute("/_authenticated/admin/outbound")({
 });
 
 type DID = { id: string; phone_number: string; label: string | null; is_default: boolean };
+type Agent = { id: string; full_name: string; email: string | null; role: string | null };
 
 function OutboundPage() {
   const { role } = useRole();
   const qc = useQueryClient();
   const upsert = useServerFn(upsertOutboundDid);
   const remove = useServerFn(deleteOutboundDid);
+  const assignAgents = useServerFn(setOutboundDidAgents);
+  const fetchAgents = useServerFn(listAgents);
   const fetchTelnyx = useServerFn(listTelnyxNumbers);
   const fetchTwilio = useServerFn(listTwilioNumbers);
   const syncHooks = useServerFn(syncTwilioWebhooks);
@@ -68,6 +73,35 @@ function OutboundPage() {
       if (error) throw error;
       return (data ?? []) as DID[];
     },
+  });
+
+  const agents = useQuery({
+    queryKey: ["outbound-did-agents"],
+    queryFn: async () => {
+      const rows = await fetchAgents();
+      return (rows ?? []).filter((agent: Agent) => agent.role === "agent") as Agent[];
+    },
+    enabled: role === "admin",
+  });
+
+  const assignments = useQuery({
+    queryKey: ["outbound-did-assignments"],
+    queryFn: async () => {
+      const { data, error } = await supabase.from("outbound_did_agents").select("did_id, user_id");
+      if (error) throw error;
+      return data ?? [];
+    },
+    enabled: role === "admin",
+  });
+
+  const assign = useMutation({
+    mutationFn: ({ didId, userIds }: { didId: string; userIds: string[] }) =>
+      assignAgents({ data: { didId, userIds } }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["outbound-did-assignments"] });
+      toast.success("Allowed agents updated");
+    },
+    onError: (e: any) => toast.error(e.message ?? "Could not update allowed agents"),
   });
 
   const telnyx = useQuery({
@@ -300,6 +334,7 @@ function OutboundPage() {
               <th className="p-2">Number</th>
               <th className="p-2">Label</th>
               <th className="p-2">Default</th>
+              <th className="p-2">Allowed agents</th>
               <th className="p-2"></th>
             </tr>
           </thead>
@@ -317,6 +352,35 @@ function OutboundPage() {
                     </Button>
                   )}
                 </td>
+                <td className="p-2">
+                  <div className="flex min-w-[220px] flex-col gap-1.5">
+                    {(agents.data ?? []).map((agent) => {
+                      const currentIds = (assignments.data ?? [])
+                        .filter((assignment: any) => assignment.did_id === d.id)
+                        .map((assignment: any) => assignment.user_id as string);
+                      const checked = currentIds.includes(agent.id);
+                      return (
+                        <label key={agent.id} className="flex items-center gap-2 text-xs">
+                          <Checkbox
+                            checked={checked}
+                            disabled={assign.isPending || assignments.isLoading}
+                            onCheckedChange={(value) => {
+                              const userIds = value
+                                ? [...currentIds, agent.id]
+                                : currentIds.filter((id) => id !== agent.id);
+                              assign.mutate({ didId: d.id, userIds });
+                            }}
+                          />
+                          <span className="truncate">{agent.full_name || agent.email || agent.id.slice(0, 8)}</span>
+                        </label>
+                      );
+                    })}
+                    {agents.isLoading && <span className="text-xs text-muted-foreground">Loading agents…</span>}
+                    {!agents.isLoading && (agents.data ?? []).length === 0 && (
+                      <span className="text-xs text-muted-foreground">No agents available</span>
+                    )}
+                  </div>
+                </td>
                 <td className="p-2 text-right">
                   <Button size="sm" variant="ghost" onClick={() => del.mutate(d.id)}>
                     Delete
@@ -326,7 +390,7 @@ function OutboundPage() {
             ))}
             {(dids.data ?? []).length === 0 && (
               <tr>
-                <td colSpan={4} className="p-4 text-center text-muted-foreground">
+                <td colSpan={5} className="p-4 text-center text-muted-foreground">
                   No outbound DIDs yet. Add one above.
                 </td>
               </tr>
