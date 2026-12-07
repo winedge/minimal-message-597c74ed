@@ -46,7 +46,7 @@ function AuthPage() {
           supabase.auth.signInWithPassword({ email, password }),
           timeout,
         ]);
-        if (error) setError(formatAuthError(error.message));
+        if (error) setError(formatAuthError(error));
         else {
           if (data.user) void prefetchRole(data.user.id);
           void navigate({ to: "/dialer", replace: true });
@@ -60,13 +60,12 @@ function AuthPage() {
           }),
           timeout,
         ]);
-        if (error) setError(formatAuthError(error.message));
+        if (error) setError(formatAuthError(error));
         else if (data.session) void navigate({ to: "/dialer", replace: true });
         else setInfo("Account created. Check your email to confirm, or sign in if confirmation is disabled.");
       }
     } catch (cause) {
-      const message = cause instanceof Error ? cause.message : "Unable to sign in. Please try again.";
-      setError(formatAuthError(message));
+      setError(formatAuthError(cause));
     } finally {
       if (timeoutId !== undefined) window.clearTimeout(timeoutId);
       setBusy(false);
@@ -98,8 +97,33 @@ function AuthPage() {
   );
 }
 
-function formatAuthError(message: string) {
-  return message.toLowerCase().includes("failed to fetch")
-    ? "Could not reach the sign-in service. Please try again."
-    : message;
+function formatAuthError(error: unknown) {
+  const details =
+    typeof error === "object" && error !== null
+      ? (error as { message?: unknown; status?: unknown })
+      : null;
+  const message =
+    error instanceof Error
+      ? error.message
+      : typeof error === "string"
+        ? error
+        : typeof details?.message === "string"
+          ? details.message
+          : "";
+  const status = typeof details?.status === "number" ? details.status : null;
+  const normalized = message.trim().toLowerCase();
+
+  if (status !== null && status >= 500) {
+    return "The sign-in server hit a database error. Ask your VPS administrator to inspect auth.users for unexpected NULL text fields.";
+  }
+  if (normalized.includes("database error querying schema")) {
+    return "The sign-in server hit a database error. Ask your VPS administrator to inspect auth.users for unexpected NULL text fields.";
+  }
+  if (normalized.includes("failed to fetch")) {
+    return "Could not reach the sign-in service. Please try again.";
+  }
+  if (!normalized || normalized === "{}" || normalized === "[object object]") {
+    return "Unable to sign in. Please try again.";
+  }
+  return message;
 }
